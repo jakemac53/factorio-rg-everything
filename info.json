@@ -2,8 +2,10 @@
   "name": "r-g-everything",
   "version": "0.1.0",
   "title": "R/G Everything",
-  "author": "Admin",
-  "description": "Set independent Red and Green circuit wire output filters for every output on every circuit-connectable machine.",
+  "author": "jakemac53",
+  "contact": "https://github.com/jakemac53/factorio-rg-everything/issues",
+  "homepage": "https://github.com/jakemac53/factorio-rg-everything",
+  "description": "Set independent Red and Green circuit wire output filters for every individual circuit output on every machine in Factorio 2.1. For example, output a chest's empty slots only on Red while sending its contents only on Green.",
   "factorio_version": "2.1",
   "dependencies": ["base >= 2.1.0"]
 }
