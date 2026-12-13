@@ -1,0 +1,9 @@
+{
+  "name": "r-g-everything",
+  "version": "0.1.0",
+  "title": "R/G Everything",
+  "author": "Admin",
+  "description": "Set independent Red and Green circuit wire output filters for every output on every circuit-connectable machine.",
+  "factorio_version": "2.1",
+  "dependencies": ["base >= 2.1.0"]
+}
