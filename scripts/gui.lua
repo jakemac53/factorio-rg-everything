@@ -22,12 +22,16 @@ local function compute_gui_snapshot(entity)
     return "nospec"
   end
 
+  if not backend.is_enabled(entity) then
+    return "wired|off"
+  end
+
   local cfg = backend.read_effective_config(entity)
   if not cfg then
     return "nospec"
   end
 
-  local parts = { "wired" }
+  local parts = { "wired|on" }
   local applicable = machine_specs.get_applicable_outputs(spec, entity)
   for _, out in ipairs(applicable) do
     local m = cfg.outputs[out.id]
@@ -47,8 +51,6 @@ local function compute_gui_snapshot(entity)
       end
     end
   end
-  local split = backend.get_split_status(entity)
-  parts[#parts + 1] = split and split[1] or "native"
   return table.concat(parts, "|")
 end
 
@@ -87,81 +89,128 @@ function M.rebuild_for_player(player, entity)
     return
   end
 
+  local enabled = backend.is_enabled(entity)
   local rel_gui_type = machine_specs.get_relative_gui_type(spec, entity)
   local frame = player.gui.relative.add({
     type = "frame",
     name = PANEL_NAME,
     caption = { "rge.panel-title" },
-    style = "entity_frame",
+    style = "rge_circuit_frame",
     direction = "vertical",
     anchor = {
       gui = rel_gui_type,
       position = defines.relative_gui_position.right,
     },
   })
-  frame.style.minimal_width = 290
-  frame.style.maximal_width = 350
+  if enabled then
+    frame.style.minimal_width = 236
+    frame.style.maximal_width = 280
+  else
+    frame.style.minimal_width = 0
+    frame.style.maximal_width = 180
+  end
 
   local inner = frame.add({
     type = "frame",
-    style = "inside_shallow_frame_with_padding",
+    style = "inside_shallow_frame",
     direction = "vertical",
   })
   inner.style.horizontally_stretchable = true
 
-  -- Header row: R | G | Output
-  local header = inner.add({
+  -- Top subheader bar with collapsed-by-default Enable checkbox
+  local subheader = inner.add({
+    type = "frame",
+    style = "subheader_frame",
+    direction = "horizontal",
+  })
+  subheader.style.horizontally_stretchable = true
+  subheader.style.left_padding = 12
+  subheader.style.right_padding = 12
+
+  subheader.add({
+    type = "checkbox",
+    name = "rge_cb_enable",
+    style = "caption_checkbox",
+    caption = { "rge.enable" },
+    tooltip = { "rge.enable-tooltip" },
+    state = enabled,
+    tags = {
+      rge_action = "toggle_enabled",
+    },
+  })
+
+  if not enabled then
+    if storage.open_guis[player.index] then
+      storage.open_guis[player.index].snapshot = compute_gui_snapshot(entity)
+    end
+    return
+  end
+
+  local header_flow = inner.add({
     type = "flow",
     direction = "horizontal",
   })
-  header.style.vertical_align = "center"
-  header.style.bottom_margin = 4
+  header_flow.style.top_padding = 6
+  header_flow.style.bottom_padding = 4
+  header_flow.style.left_padding = 12
+  header_flow.style.right_padding = 12
+  header_flow.style.vertical_align = "center"
+  header_flow.style.horizontal_spacing = 0
 
-  local hdr_r = header.add({
+  local hdr_r = header_flow.add({
     type = "label",
+    style = "caption_label",
     caption = { "rge.header-r" },
     tooltip = { "rge.tooltip-r" },
   })
-  hdr_r.style.font = "default-bold"
-  hdr_r.style.font_color = { r = 1.0, g = 0.35, b = 0.35 }
-  hdr_r.style.width = 22
+  hdr_r.style.font_color = { r = 1.0, g = 0.45, b = 0.45 }
+  hdr_r.style.width = 14
   hdr_r.style.horizontal_align = "center"
-  hdr_r.style.right_margin = 4
+  hdr_r.style.right_margin = 6
 
-  local hdr_g = header.add({
+  local hdr_g = header_flow.add({
     type = "label",
+    style = "caption_label",
     caption = { "rge.header-g" },
     tooltip = { "rge.tooltip-g" },
   })
-  hdr_g.style.font = "default-bold"
-  hdr_g.style.font_color = { r = 0.35, g = 0.95, b = 0.35 }
-  hdr_g.style.width = 22
+  hdr_g.style.font_color = { r = 0.45, g = 0.95, b = 0.45 }
+  hdr_g.style.width = 14
   hdr_g.style.horizontal_align = "center"
-  hdr_g.style.right_margin = 8
+  hdr_g.style.right_margin = 10
 
-  local hdr_out = header.add({
+  header_flow.add({
     type = "label",
+    style = "caption_label",
     caption = { "rge.header-output" },
   })
-  hdr_out.style.font = "default-bold"
 
   inner.add({ type = "line", direction = "horizontal" })
 
   local applicable = machine_specs.get_applicable_outputs(spec, entity)
   for idx, out in ipairs(applicable) do
     if idx > 1 then
-      local sep = inner.add({ type = "line", direction = "horizontal" })
-      sep.style.top_margin = 5
-      sep.style.bottom_margin = 5
+      inner.add({ type = "line", direction = "horizontal" })
     end
 
+    local sec = inner.add({
+      type = "flow",
+      direction = "vertical",
+    })
+    sec.style.top_padding = 8
+    sec.style.bottom_padding = 8
+    sec.style.left_padding = 12
+    sec.style.right_padding = 12
+    sec.style.vertical_spacing = 6
+    sec.style.horizontally_stretchable = true
+
     local mask = config.outputs[out.id] or { red = false, green = false }
-    local row = inner.add({
+    local row = sec.add({
       type = "flow",
       direction = "horizontal",
     })
     row.style.vertical_align = "center"
-    row.style.top_margin = (idx == 1) and 5 or 0
+    row.style.horizontal_spacing = 0
 
     local cb_r = row.add({
       type = "checkbox",
@@ -187,10 +236,11 @@ function M.rebuild_for_player(player, entity)
         color = "green",
       },
     })
-    cb_g.style.right_margin = 8
+    cb_g.style.right_margin = 10
 
     local lbl = row.add({
       type = "label",
+      style = "caption_label",
       caption = out.caption,
       tooltip = out.tooltip,
     })
@@ -199,14 +249,6 @@ function M.rebuild_for_player(player, entity)
     local active = mask.red or mask.green
     local has_sub = out.enum or out.mode_dropdown or out.sub_checkbox or out.signals
     if active and has_sub then
-      local sub = inner.add({
-        type = "flow",
-        direction = "vertical",
-      })
-      sub.style.left_margin = 52
-      sub.style.top_margin = 4
-      sub.style.vertical_spacing = 4
-
       if out.enum then
         local items = {}
         local selected = 1
@@ -217,7 +259,7 @@ function M.rebuild_for_player(player, entity)
             selected = i
           end
         end
-        local dd = sub.add({
+        local dd = sec.add({
           type = "drop-down",
           items = items,
           selected_index = selected,
@@ -226,7 +268,7 @@ function M.rebuild_for_player(player, entity)
             output_id = out.id,
           },
         })
-        dd.style.minimal_width = 190
+        dd.style.horizontally_stretchable = true
       end
 
       if out.mode_dropdown then
@@ -239,7 +281,7 @@ function M.rebuild_for_player(player, entity)
             selected = i
           end
         end
-        local dd = sub.add({
+        local dd = sec.add({
           type = "drop-down",
           items = items,
           selected_index = selected,
@@ -249,11 +291,11 @@ function M.rebuild_for_player(player, entity)
             field = out.mode_dropdown.field,
           },
         })
-        dd.style.minimal_width = 190
+        dd.style.horizontally_stretchable = true
       end
 
       if out.sub_checkbox then
-        sub.add({
+        sec.add({
           type = "checkbox",
           caption = out.sub_checkbox.caption,
           tooltip = out.sub_checkbox.tooltip,
@@ -267,7 +309,7 @@ function M.rebuild_for_player(player, entity)
 
       if out.signals then
         for _, sig in ipairs(out.signals) do
-          local srow = sub.add({
+          local srow = sec.add({
             type = "flow",
             direction = "horizontal",
           })
@@ -278,6 +320,7 @@ function M.rebuild_for_player(player, entity)
             type = "label",
             caption = sig.caption,
           })
+          slbl.style.font_color = { r = 0.75, g = 0.75, b = 0.75 }
           slbl.style.horizontally_stretchable = true
 
           srow.add({
@@ -292,19 +335,6 @@ function M.rebuild_for_player(player, entity)
         end
       end
     end
-  end
-
-  local split_status = backend.get_split_status(entity)
-  if split_status then
-    local sep = inner.add({ type = "line", direction = "horizontal" })
-    sep.style.top_margin = 6
-    sep.style.bottom_margin = 4
-
-    local status_lbl = inner.add({
-      type = "label",
-      caption = split_status,
-    })
-    status_lbl.style.font_color = { r = 0.9, g = 0.85, b = 0.55 }
   end
 
   if storage.open_guis[player.index] then
@@ -373,7 +403,10 @@ function M.on_gui_checked_state_changed(event)
     return
   end
 
-  if tags.rge_action == "toggle" then
+  if tags.rge_action == "toggle_enabled" then
+    backend.set_enabled(entity, event.element.state == true)
+    M.rebuild_for_player(player, entity)
+  elseif tags.rge_action == "toggle" then
     local cfg = backend.read_effective_config(entity)
     if not cfg or not cfg.outputs[tags.output_id] then
       return

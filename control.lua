@@ -32,6 +32,11 @@ for _, evt in ipairs({
   defines.events.on_player_mined_entity,
   defines.events.on_robot_mined_entity,
   defines.events.on_space_platform_mined_entity,
+}) do
+  script.on_event(evt, backend.on_entity_mined)
+end
+
+for _, evt in ipairs({
   defines.events.on_entity_died,
   defines.events.script_raised_destroy,
 }) do
@@ -50,4 +55,5 @@ end
 
 script.on_event(defines.events.on_entity_cloned, backend.on_entity_cloned)
 script.on_event(defines.events.on_entity_settings_pasted, backend.on_entity_settings_pasted)
+script.on_event(defines.events.on_blueprint_settings_pasted, backend.on_blueprint_settings_pasted)
 script.on_event(defines.events.on_player_setup_blueprint, backend.on_player_setup_blueprint)

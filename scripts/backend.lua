@@ -7,11 +7,26 @@ local M = {}
 local PROXY_NAME = "rge-hidden-proxy-container"
 local COMBINATOR_NAME = "rge-hidden-combinator"
 
+local function make_pos_key(surface_index, position)
+  return string.format("%d:%.2f:%.2f", surface_index, position.x, position.y)
+end
+
 function M.init_storage()
   storage.entities = storage.entities or {}
   storage.ticked = storage.ticked or {}
   storage.destroyed_map = storage.destroyed_map or {}
   storage.open_guis = storage.open_guis or {}
+  storage.by_pos = storage.by_pos or {}
+  storage.recent_removed = storage.recent_removed or {}
+  storage.recent_removed_tick = storage.recent_removed_tick or 0
+
+  for unit_number, entry in pairs(storage.entities) do
+    if entry.entity and entry.entity.valid and not entry.pos_key then
+      local pos_key = make_pos_key(entry.entity.surface_index, entry.entity.position)
+      entry.pos_key = pos_key
+      storage.by_pos[pos_key] = unit_number
+    end
+  end
 end
 
 local function destroy_entity(ent)
@@ -45,6 +60,9 @@ function M.cleanup_unit_number(unit_number)
   local entry = storage.entities[unit_number]
   if entry then
     destroy_helpers(entry)
+    if entry.pos_key and storage.by_pos[entry.pos_key] == unit_number then
+      storage.by_pos[entry.pos_key] = nil
+    end
     if entry.reg_number then
       storage.destroyed_map[entry.reg_number] = nil
     end
@@ -328,6 +346,99 @@ local function pick_native_mask(enabled_list)
   return best_mask
 end
 
+local function ensure_entry(entity, config)
+  local unit_number = entity.unit_number
+  if not unit_number then
+    return nil
+  end
+
+  local entry = storage.entities[unit_number]
+  if not entry then
+    local reg_number = script.register_on_object_destroyed(entity)
+    storage.destroyed_map[reg_number] = unit_number
+    entry = {
+      entity = entity,
+      unit_number = unit_number,
+      reg_number = reg_number,
+    }
+    storage.entities[unit_number] = entry
+  end
+
+  local pos_key = make_pos_key(entity.surface_index, entity.position)
+  if entry.pos_key and entry.pos_key ~= pos_key and storage.by_pos[entry.pos_key] == unit_number then
+    storage.by_pos[entry.pos_key] = nil
+  end
+  entry.pos_key = pos_key
+  storage.by_pos[pos_key] = unit_number
+  entry.entity = entity
+  entry.outputs = util.table.deepcopy(config.outputs)
+  entry.enum_modes = util.table.deepcopy(config.enum_modes or {})
+  return entry
+end
+
+--- Return whether per-output R/G filtering is enabled on `entity`.
+--- @param entity LuaEntity?
+--- @return boolean
+function M.is_enabled(entity)
+  return entity ~= nil and entity.valid and entity.unit_number ~= nil and storage.entities[entity.unit_number] ~= nil
+end
+
+--- Enable or disable per-output R/G filtering on `entity`.
+--- @param entity LuaEntity
+--- @param enabled boolean
+function M.set_enabled(entity, enabled)
+  if not (entity and entity.valid and entity.unit_number) then
+    return
+  end
+
+  if enabled then
+    local config = M.read_effective_config(entity)
+    if config then
+      M.reconcile(entity, config)
+    end
+    return
+  end
+
+  local entry = storage.entities[entity.unit_number]
+  if not entry then
+    return
+  end
+
+  local outputs = entry.outputs
+  local enum_modes = entry.enum_modes
+  M.cleanup_unit_number(entity.unit_number)
+
+  local spec, cb = machine_specs.get_spec_for_entity(entity)
+  if not (spec and cb) then
+    return
+  end
+
+  local applicable = machine_specs.get_applicable_outputs(spec, entity)
+  local any_red = false
+  local any_green = false
+  for _, out in ipairs(applicable) do
+    local mask = outputs and outputs[out.id]
+    if mask then
+      if mask.red then
+        any_red = true
+      end
+      if mask.green then
+        any_green = true
+      end
+    end
+  end
+
+  if (any_red or any_green) and cb.output_networks ~= nil then
+    cb.output_networks = { red = any_red, green = any_green }
+  end
+
+  for _, out in ipairs(applicable) do
+    local mask = outputs and outputs[out.id]
+    local is_on = mask and (mask.red or mask.green) or false
+    write_native_enabled(cb, out, is_on, enum_modes)
+  end
+end
+
 --- Apply `config` to `entity`, splitting across native / proxy / combinator backends as needed.
 --- @param entity LuaEntity
 --- @param config table
@@ -351,12 +462,20 @@ function M.reconcile(entity, config)
     end
   end
 
-  -- Case 0: no outputs enabled
+  local entry = ensure_entry(entity, config)
+  if not entry then
+    return
+  end
+
+  -- Case 0: no outputs enabled -> keep tracked so Enable stays checked, with zero helpers
   if #enabled_list == 0 then
     for _, out in ipairs(applicable) do
       write_native_enabled(cb, out, false, config.enum_modes)
     end
-    M.cleanup_unit_number(entity.unit_number)
+    destroy_helpers(entry)
+    entry.emulated_red = {}
+    entry.emulated_green = {}
+    storage.ticked[entity.unit_number] = nil
     return
   end
 
@@ -370,7 +489,7 @@ function M.reconcile(entity, config)
     end
   end
 
-  -- Case 1: uniform mask -> 100% native
+  -- Case 1: uniform mask -> 100% native, keep tracked with zero helpers
   if all_same then
     if cb.output_networks ~= nil then
       cb.output_networks = { red = first_r, green = first_g }
@@ -380,7 +499,10 @@ function M.reconcile(entity, config)
       local is_on = mask and (mask.red or mask.green) or false
       write_native_enabled(cb, out, is_on, config.enum_modes)
     end
-    M.cleanup_unit_number(entity.unit_number)
+    destroy_helpers(entry)
+    entry.emulated_red = {}
+    entry.emulated_green = {}
+    storage.ticked[entity.unit_number] = nil
     return
   end
 
@@ -431,25 +553,6 @@ function M.reconcile(entity, config)
   end
 
   local unit_number = entity.unit_number
-  if not unit_number then
-    return
-  end
-
-  local entry = storage.entities[unit_number]
-  if not entry then
-    local reg_number = script.register_on_object_destroyed(entity)
-    storage.destroyed_map[reg_number] = unit_number
-    entry = {
-      entity = entity,
-      unit_number = unit_number,
-      reg_number = reg_number,
-    }
-    storage.entities[unit_number] = entry
-  end
-
-  entry.entity = entity
-  entry.outputs = util.table.deepcopy(config.outputs)
-  entry.enum_modes = util.table.deepcopy(config.enum_modes or {})
   entry.emulated_red = emulated_red
   entry.emulated_green = emulated_green
 
@@ -533,28 +636,11 @@ function M.sync_proxies_for_entity(entity)
   end
 end
 
---- Return split status string key if `entity` currently uses hidden helpers.
---- @param entity LuaEntity
---- @return LocalisedString?
-function M.get_split_status(entity)
-  if not (entity and entity.valid and entity.unit_number) then
-    return nil
-  end
-  local entry = storage.entities[entity.unit_number]
-  if not entry then
-    return nil
-  end
-  if (entry.comb_red and entry.comb_red.valid) or (entry.comb_green and entry.comb_green.valid) then
-    return { "rge.split-emulated" }
-  end
-  if (entry.proxy_red and entry.proxy_red.valid) or (entry.proxy_green and entry.proxy_green.valid) then
-    return { "rge.split-proxy" }
-  end
-  return nil
-end
-
 function M.on_tick(event)
   local tick = event.tick
+  if storage.recent_removed_tick < tick and next(storage.recent_removed) ~= nil then
+    storage.recent_removed = {}
+  end
   for unit_number in pairs(storage.ticked) do
     local entry = storage.entities[unit_number]
     if not entry or not (entry.entity and entry.entity.valid) then
@@ -576,6 +662,56 @@ function M.on_object_destroyed(event)
   end
 end
 
+local function has_rge_tags(tags)
+  return type(tags) == "table" and (tags.rge_enabled == true or type(tags.rge_outputs) == "table")
+end
+
+local function apply_saved_config(entity, outputs, enum_modes)
+  local config = M.read_effective_config(entity)
+  if not config then
+    return
+  end
+  if type(outputs) == "table" then
+    for id, mask in pairs(outputs) do
+      if config.outputs[id] ~= nil and type(mask) == "table" then
+        config.outputs[id] = {
+          red = mask.red == true,
+          green = mask.green == true,
+        }
+      end
+    end
+  end
+  if type(enum_modes) == "table" then
+    for id, mode in pairs(enum_modes) do
+      if config.enum_modes[id] ~= nil then
+        config.enum_modes[id] = mode
+      end
+    end
+  end
+  M.reconcile(entity, config)
+end
+
+function M.on_entity_mined(event)
+  local entity = event.entity
+  if not (entity and entity.valid and entity.unit_number) then
+    return
+  end
+  local entry = storage.entities[entity.unit_number]
+  if entry then
+    if storage.recent_removed_tick ~= event.tick then
+      storage.recent_removed = {}
+      storage.recent_removed_tick = event.tick
+    end
+    local pos_key = entry.pos_key or make_pos_key(entity.surface_index, entity.position)
+    storage.recent_removed[pos_key] = {
+      tick = event.tick,
+      outputs = util.table.deepcopy(entry.outputs),
+      enum_modes = util.table.deepcopy(entry.enum_modes or {}),
+    }
+  end
+  M.cleanup_unit_number(entity.unit_number)
+end
+
 function M.on_entity_removed(event)
   local entity = event.entity
   if entity and entity.valid and entity.unit_number then
@@ -588,27 +724,59 @@ function M.on_entity_built(event)
   if not (entity and entity.valid) or entity.type == "entity-ghost" then
     return
   end
-  local tags = event.tags
-  if tags and tags.rge_outputs then
-    local config = M.read_effective_config(entity)
-    if config then
-      for id, mask in pairs(tags.rge_outputs) do
-        if config.outputs[id] ~= nil and type(mask) == "table" then
-          config.outputs[id] = {
-            red = mask.red == true,
-            green = mask.green == true,
-          }
-        end
+
+  local pos_key = make_pos_key(entity.surface_index, entity.position)
+
+  if has_rge_tags(event.tags) then
+    storage.recent_removed[pos_key] = nil
+    local old_unit = storage.by_pos[pos_key]
+    if old_unit and old_unit ~= entity.unit_number then
+      local old_entry = storage.entities[old_unit]
+      if old_entry and not (old_entry.entity and old_entry.entity.valid) then
+        M.cleanup_unit_number(old_unit)
       end
-      if type(tags.rge_enum_modes) == "table" then
-        for id, mode in pairs(tags.rge_enum_modes) do
-          if config.enum_modes[id] ~= nil then
-            config.enum_modes[id] = mode
-          end
-        end
-      end
-      M.reconcile(entity, config)
     end
+    apply_saved_config(entity, event.tags.rge_outputs, event.tags.rge_enum_modes)
+    return
+  end
+
+  -- Non-R/G blueprint pasted over an existing R/G-enabled entity (upgrade/mark case)
+  if entity.unit_number and storage.entities[entity.unit_number] then
+    M.cleanup_unit_number(entity.unit_number)
+    return
+  end
+
+  -- Same-tick upgrade / fast-replace after mined event
+  local tomb = storage.recent_removed[pos_key]
+  if tomb and tomb.tick == event.tick then
+    storage.recent_removed[pos_key] = nil
+    apply_saved_config(entity, tomb.outputs, tomb.enum_modes)
+    return
+  end
+
+  -- Same-tick fast-replace where old entity was destroyed without mined firing first
+  local old_unit = storage.by_pos[pos_key]
+  if old_unit and old_unit ~= entity.unit_number then
+    local old_entry = storage.entities[old_unit]
+    if old_entry and not (old_entry.entity and old_entry.entity.valid) then
+      local old_outputs = util.table.deepcopy(old_entry.outputs)
+      local old_enum_modes = util.table.deepcopy(old_entry.enum_modes or {})
+      M.cleanup_unit_number(old_unit)
+      apply_saved_config(entity, old_outputs, old_enum_modes)
+      return
+    end
+  end
+end
+
+function M.on_blueprint_settings_pasted(event)
+  local entity = event.entity
+  if not (entity and entity.valid) or entity.type == "entity-ghost" then
+    return
+  end
+  if has_rge_tags(event.tags) then
+    apply_saved_config(entity, event.tags.rge_outputs, event.tags.rge_enum_modes)
+  elseif M.is_enabled(entity) then
+    M.cleanup_unit_number(entity.unit_number)
   end
 end
 
@@ -634,10 +802,13 @@ function M.on_entity_settings_pasted(event)
     return
   end
 
-  local src_entry = src.unit_number and storage.entities[src.unit_number]
-  local dst_had_entry = dst.unit_number and storage.entities[dst.unit_number] ~= nil
+  local src_enabled = M.is_enabled(src)
+  local dst_enabled = M.is_enabled(dst)
 
-  if not src_entry and not dst_had_entry then
+  if not src_enabled then
+    if dst_enabled then
+      M.cleanup_unit_number(dst.unit_number)
+    end
     return
   end
 
@@ -663,13 +834,27 @@ function M.on_entity_settings_pasted(event)
   M.reconcile(dst, dst_cfg)
 end
 
+local function resolve_setup_blueprint(event)
+  local rec = event.record
+  if rec and rec.valid and rec.type == "blueprint" and rec.is_blueprint_setup() then
+    return rec
+  end
+  local stack = event.stack
+  if stack and stack.valid_for_read and stack.is_blueprint and stack.is_blueprint_setup() then
+    return stack
+  end
+  local player = event.player_index and game.get_player(event.player_index)
+  local to_setup = player and player.valid and player.blueprint_to_setup
+  if to_setup and to_setup.valid_for_read and to_setup.is_blueprint and to_setup.is_blueprint_setup() then
+    return to_setup
+  end
+  return nil
+end
+
 function M.on_player_setup_blueprint(event)
-  local bp = event.record
-  if not (bp and bp.valid and bp.is_blueprint_setup()) then
-    bp = event.stack
-    if not (bp and bp.valid_for_read and bp.is_blueprint_setup()) then
-      return
-    end
+  local bp = resolve_setup_blueprint(event)
+  if not bp then
+    return
   end
 
   local mapping = event.mapping and event.mapping.get()
@@ -681,6 +866,7 @@ function M.on_player_setup_blueprint(event)
     if entity and entity.valid and entity.unit_number then
       local entry = storage.entities[entity.unit_number]
       if entry then
+        bp.set_blueprint_entity_tag(bp_index, "rge_enabled", true)
         bp.set_blueprint_entity_tag(bp_index, "rge_outputs", util.table.deepcopy(entry.outputs))
         if entry.enum_modes and next(entry.enum_modes) ~= nil then
           bp.set_blueprint_entity_tag(bp_index, "rge_enum_modes", util.table.deepcopy(entry.enum_modes))
