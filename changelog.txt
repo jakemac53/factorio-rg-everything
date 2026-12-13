@@ -1,0 +1,8 @@
+---------------------------------------------------------------------------------------------------
+Version: 0.1.0
+Date: 13. 12. 2026
+  Features:
+    - Added an R/G Outputs relative GUI panel to every circuit-wired machine with a collapsed-by-default Enable checkbox.
+    - Added independent Red (R) and Green (G) wire output checkboxes for every individual output across all 27 circuit-outputting Factorio 2.1 machines.
+    - Implemented zero-overhead native routing when outputs share a wire filter, zero-UPS proxy-container routing for split containers, and hidden combinator emulation for other split multi-output machines.
+    - Preserved R/G enabled state and per-output filters across blueprints, copy-paste, cloning, force-pasting, fast-replace, and entity upgrades.
