@@ -1,3 +1,4 @@
+local util = require("util")
 local machine_specs = require("scripts.machine_specs")
 local signal_emitters = require("scripts.signal_emitters")
 
@@ -447,8 +448,8 @@ function M.reconcile(entity, config)
   end
 
   entry.entity = entity
-  entry.outputs = table.deepcopy(config.outputs)
-  entry.enum_modes = table.deepcopy(config.enum_modes or {})
+  entry.outputs = util.table.deepcopy(config.outputs)
+  entry.enum_modes = util.table.deepcopy(config.enum_modes or {})
   entry.emulated_red = emulated_red
   entry.emulated_green = emulated_green
 
@@ -620,8 +621,8 @@ function M.on_entity_cloned(event)
   local entry = src.unit_number and storage.entities[src.unit_number]
   if entry then
     M.reconcile(dst, {
-      outputs = table.deepcopy(entry.outputs),
-      enum_modes = table.deepcopy(entry.enum_modes or {}),
+      outputs = util.table.deepcopy(entry.outputs),
+      enum_modes = util.table.deepcopy(entry.enum_modes or {}),
     })
   end
 end
@@ -680,9 +681,9 @@ function M.on_player_setup_blueprint(event)
     if entity and entity.valid and entity.unit_number then
       local entry = storage.entities[entity.unit_number]
       if entry then
-        bp.set_blueprint_entity_tag(bp_index, "rge_outputs", table.deepcopy(entry.outputs))
+        bp.set_blueprint_entity_tag(bp_index, "rge_outputs", util.table.deepcopy(entry.outputs))
         if entry.enum_modes and next(entry.enum_modes) ~= nil then
-          bp.set_blueprint_entity_tag(bp_index, "rge_enum_modes", table.deepcopy(entry.enum_modes))
+          bp.set_blueprint_entity_tag(bp_index, "rge_enum_modes", util.table.deepcopy(entry.enum_modes))
         end
       end
     end
